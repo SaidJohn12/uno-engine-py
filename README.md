@@ -15,7 +15,7 @@ A comprehensive UNO card game engine with multiple AI bot implementations, desig
 | **AkimVBot** | [Volgin Akim](https://github.com/ggvp989) |  |
 | **ZhadnovBot** | [Zhadnov Ivan](https://github.com/Vansoooo) |  |
 | **SkripkinBot** | [Mikhail Skripkin](https://github.com/davbych) |  |
-
+| **StrategicBot** | [Samandari Boqizoda](https://github.com/SaidJohn12) |  |
 
 ## Quick Start
 
