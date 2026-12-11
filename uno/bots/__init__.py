@@ -19,4 +19,8 @@ __all__ = [
     "DavBot",
     "KintselBot",
     "SkripkinBot",
+    "StrategicBot",
 ]
+
+from .strategic_bot import StrategicBot
+# bokizoda bot
