@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import random
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from ..player.player import Player
 from .card import Card, CardColor, CardLabel
 from .deck import Deck
 
+#game = UnoGameEngine(game_mode="intervention") - новый режим
 
 class GameState(Enum):
     """Enum for game states"""
@@ -36,6 +37,7 @@ class UnoGameEngine:
         auto_play: bool = True,
         turn_delay: float = 1.0,
         endless_reshuffle: bool = True,
+        game_mode: str = "classic",
     ):
         self.deck = Deck()
         self.discard_pile: List[Card] = []
@@ -51,6 +53,17 @@ class UnoGameEngine:
         self.turn_count = 0
         self.max_turns = 1000
         self.endless_reshuffle = endless_reshuffle
+        normalized_mode = str(game_mode).lower().replace("-", "_")
+        if normalized_mode in {"standard", "classic", "normal"}:
+            normalized_mode = "classic"
+        elif normalized_mode in {"intervention", "intervention_uno"}:
+            normalized_mode = "intervention"
+        else:
+            raise ValueError(
+                "game_mode must be 'classic' or 'intervention'"
+            )
+        self.game_mode = normalized_mode
+        self._intervention_ready = False
 
     def add_player(self, player: Player) -> None:
         """
@@ -76,6 +89,7 @@ class UnoGameEngine:
         self.game_state = GameState.DEALING_CARDS
         self.discard_pile.clear()
         self.turn_count = 0
+        self._intervention_ready = False
 
         # Re-shuffle deck if needed
         if self.deck.size() < 80:  # If deck has been used before
@@ -237,7 +251,123 @@ class UnoGameEngine:
         elif card.color != CardColor.WILD:
             self.current_color = card.color
 
+        if self.game_mode == "intervention":
+            self._intervention_ready = True
+
         return effects
+
+    def get_intervention_cards(self, player: Player) -> List[Card]:
+        """Return cards that can interrupt the current turn."""
+        if not self.can_intervene(player):
+            return []
+
+        top_card = self.get_top_discard_card()
+        return [
+            card
+            for card in player.hand
+            if card.color == top_card.color
+            and card.label == top_card.label
+            and card.label != CardLabel.WILD_DRAW_FOUR
+        ]
+
+    def can_intervene(
+        self, player: Player, card: Optional[Card] = None
+    ) -> bool:
+        """Check whether a player may play an identical card out of turn."""
+        if self.game_mode != "intervention" or not self._intervention_ready:
+            return False
+        if player not in self.players or player is self.get_current_player():
+            return False
+
+        top_card = self.get_top_discard_card()
+        if top_card.label == CardLabel.WILD_DRAW_FOUR:
+            return False
+
+        if card is None:
+            return any(
+                candidate.color == top_card.color
+                and candidate.label == top_card.label
+                and candidate.label != CardLabel.WILD_DRAW_FOUR
+                for candidate in player.hand
+            )
+
+        return (
+            card in player.hand
+            and card.color == top_card.color
+            and card.label == top_card.label
+            and card.label != CardLabel.WILD_DRAW_FOUR
+        )
+
+    def _play_intervention_card(
+        self, player: Player, card: Card,
+        new_color: Optional[CardColor] = None
+    ) -> Dict:
+        """Apply an already validated out-of-turn play."""
+        if not self.can_intervene(player, card):
+            raise ValueError("Player cannot intervene with this card")
+
+        if card.color == CardColor.WILD and new_color is None:
+            new_color = player.choose_color(card)
+        if new_color == CardColor.WILD:
+            raise ValueError("Cannot change to WILD color")
+
+        player.play_card(card, new_color)
+        self.discard_pile.append(card)
+        effects = card.play(new_color)
+
+        if new_color is not None:
+            self.current_color = new_color
+        elif card.color != CardColor.WILD:
+            self.current_color = card.color
+
+        self.current_player_index = self.players.index(player)
+        return effects
+
+    def intervene(
+        self, player: Player, card: Card,
+        new_color: Optional[CardColor] = None
+    ) -> Dict:
+        """
+        Play an identical card out of turn.
+
+        The intercepted player becomes the reference point for the next turn.
+        This method is useful for human-controlled clients; auto-play also
+        resolves an available intervention during play_turn().
+        """
+        effects = self._play_intervention_card(player, card, new_color)
+
+        if effects.get("reverse"):
+            self.reverse_direction()
+
+        self.next_turn()
+        if effects.get("skip_turn"):
+            self.next_turn()
+
+        return effects
+
+    def _find_intervention_candidate(self) -> Optional[Tuple[Player, Card]]:
+        """Find the nearest player in the current direction with a matching card."""
+        if self.game_mode != "intervention" or not self._intervention_ready:
+            return None
+
+        top_card = self.get_top_discard_card()
+        if top_card.label == CardLabel.WILD_DRAW_FOUR:
+            return None
+
+        index = self.current_player_index
+        step = self.game_direction.value
+        for _ in range(len(self.players) - 1):
+            index = (index + step) % len(self.players)
+            player = self.players[index]
+            for card in player.hand:
+                if (
+                    card.color == top_card.color
+                    and card.label == top_card.label
+                    and card.label != CardLabel.WILD_DRAW_FOUR
+                ):
+                    return player, card
+
+        return None
 
     def check_winner(self) -> Optional[Player]:
         """
@@ -273,8 +403,10 @@ class UnoGameEngine:
 
     def play_turn(self) -> bool:
         """
-        Play one turn for the current player
-        Returns True if game should continue, False if game over
+        Play one turn for the current player.
+
+        In Intervention UNO, the nearest player in the current direction may
+        immediately intercept a play with a card of the same color and label.
         """
         if self.turn_count >= self.max_turns:
             self._end_game_with_scores()
@@ -282,9 +414,11 @@ class UnoGameEngine:
 
         self.turn_count += 1
         current_player = self.get_current_player()
+        played_card = False
+        skip_count = 0
+        intervention_player = None
 
         try:
-            # Get playable cards for the current player
             playable_cards = self.get_playable_cards(current_player)
 
             if hasattr(current_player, "update_game_state"):
@@ -292,73 +426,76 @@ class UnoGameEngine:
                     playable_cards, self.get_top_discard_card(), self.current_color
                 )
 
-            # Let player choose action
             action = current_player.choose_action()
 
             if action.draw_card:
-                # Player chooses to draw a card
                 drawn_card = self.draw_card(current_player)
-
-                # Check if drawn card can be played immediately
                 if drawn_card.can_play_on(
                     self.get_top_discard_card(), self.current_color
                 ):
-                    if hasattr(
-                        current_player, "should_play_drawn_card"
-                    ) and current_player.should_play_drawn_card(drawn_card):
-                        self.play_card(current_player, drawn_card)
+                    if (
+                        hasattr(current_player, "should_play_drawn_card")
+                        and current_player.should_play_drawn_card(drawn_card)
+                    ):
+                        effects = self.play_card(current_player, drawn_card)
+                        played_card = True
+                        if effects.get("reverse"):
+                            self.reverse_direction()
+                        if effects.get("skip_turn"):
+                            skip_count += 1
 
             elif action.card:
-                # Player plays a card
                 try:
                     effects = self.play_card(
                         current_player, action.card, action.new_color
                     )
-
-                    # Handle card effects
-                    if action.card.label == CardLabel.REVERSE:
+                    played_card = True
+                    if effects.get("reverse"):
                         self.reverse_direction()
-                    elif action.card.label == CardLabel.SKIP:
-                        self.next_turn()  # Skip next player
-                    elif action.card.label in [
-                        CardLabel.DRAW_TWO,
-                        CardLabel.WILD_DRAW_FOUR,
-                    ]:
-                        # For now, just log the draw effect - you can implement drawing later
-                        draw_count = 2 if action.card.label == CardLabel.DRAW_TWO else 4
+                    if effects.get("skip_turn"):
+                        skip_count += 1
+                except ValueError:
+                    self.draw_card(current_player)
 
-                except ValueError as e:
-                    try:
-                        self.draw_card(current_player)
-                    except ValueError:
-                        # If we can't draw, end the game
-                        self._end_game_with_scores()
-                        return False
+            if played_card and self.game_mode == "intervention":
+                candidate = self._find_intervention_candidate()
+                if candidate is not None:
+                    intervention_player, intervention_card = candidate
+                    intervention_effects = self._play_intervention_card(
+                        intervention_player, intervention_card
+                    )
+                    if intervention_effects.get("reverse"):
+                        self.reverse_direction()
+                    if intervention_effects.get("skip_turn"):
+                        skip_count += 1
 
-            # Check for UNO
-            if current_player.has_uno() and current_player.decide_say_uno():
-                current_player.say_uno()
+            for player_to_check in (current_player, intervention_player):
+                if (
+                    player_to_check is not None
+                    and player_to_check.has_uno()
+                    and player_to_check.decide_say_uno()
+                ):
+                    player_to_check.say_uno()
 
-            # Check for winner
             winner = self.check_winner()
             if winner:
                 self.game_state = GameState.ROUND_OVER
                 return False
 
-            # Move to next player
             self.next_turn()
+            for _ in range(skip_count):
+                self.next_turn()
 
             return True
 
         except ValueError as e:
-            if "Not enough cards to reshuffle" in str(
-                e
-            ) or "Deck is empty and reshuffling is disabled" in str(e):
+            if (
+                "Not enough cards to reshuffle" in str(e)
+                or "Deck is empty and reshuffling is disabled" in str(e)
+            ):
                 self._end_game_with_scores()
                 return False
-            else:
-                # Re-raise other errors
-                raise e
+            raise
 
     def _end_game_with_scores(self) -> None:
         """
@@ -455,6 +592,7 @@ class UnoGameEngine:
             "deck_size": self.deck.size(),
             "discard_pile_size": len(self.discard_pile),
             "turn_count": self.turn_count,
+            "game_mode": self.game_mode,
             "players": [
                 {
                     "name": player.name,
