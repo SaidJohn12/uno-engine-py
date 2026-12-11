@@ -1,0 +1,84 @@
+from typing import List, Optional
+
+from ..engine.card import Card, CardColor, CardLabel
+from ..player.player import Player, PlayerAction
+
+
+class StrategicBot(Player):
+    def __init__(self, name: str, player_id: int):
+        super().__init__(name, player_id)
+        self._playable_cards: List[Card] = []
+        self._top_card: Optional[Card] = None
+        self._current_color: Optional[CardColor] = None
+
+    def update_game_state(
+        self,
+        playable_cards: List[Card],
+        top_card: Card,
+        current_color: CardColor,
+    ) -> None:
+        self._playable_cards = list(playable_cards)
+        self._top_card = top_card
+        self._current_color = current_color
+
+    def _score_card(self, card: Card) -> int:
+        score = card.points
+        same_color = 0
+
+        for other in self.hand:
+            if other is not card and not other.is_wild and other.color == card.color:
+                same_color += 1
+
+        score += same_color * 3
+
+        if card.label == CardLabel.DRAW_TWO:
+            score += 5
+        elif card.label in (CardLabel.SKIP, CardLabel.REVERSE):
+            score += 3
+
+        if card.label == CardLabel.WILD:
+            score -= 45
+        elif card.label == CardLabel.WILD_DRAW_FOUR:
+            score -= 50
+
+        return score
+
+    def choose_action(self) -> PlayerAction:
+        if not self._playable_cards:
+            return PlayerAction(draw_card=True)
+
+        best_card = max(self._playable_cards, key=self._score_card)
+        new_color = self.choose_color(best_card) if best_card.is_wild else None
+
+        return PlayerAction(card=best_card, new_color=new_color)
+
+    def choose_color(self, wild_card: Card) -> CardColor:
+        colors = [
+            CardColor.RED,
+            CardColor.BLUE,
+            CardColor.GREEN,
+            CardColor.YELLOW,
+        ]
+
+        best_color = colors[0]
+        best_count = -1
+
+        for color in colors:
+            count = 0
+            for card in self.hand:
+                if not card.is_wild and card.color == color:
+                    count += 1
+
+            if count > best_count:
+                best_count = count
+                best_color = color
+
+        return best_color
+
+    def decide_say_uno(self) -> bool:
+        return True
+
+    def should_play_drawn_card(self, drawn_card: Card) -> bool:
+        if self._top_card is None or self._current_color is None:
+            return False
+        return drawn_card.can_play_on(self._top_card, self._current_color)
