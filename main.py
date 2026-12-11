@@ -25,6 +25,7 @@ from uno.bots import (
     ZhadnovBot,
     SkripkinBot,
     KintselBot,
+    StrategicBot,
 )
 
 
@@ -78,7 +79,7 @@ Examples:
             "--bots",
             "-b",
             nargs="+",
-            choices=["RandomBot", "WildFirstBot", "WildLastBot"],
+            choices=["RandomBot", "WildFirstBot", "WildLastBot", "StrategicBot"],
             default=["RandomBot", "WildFirstBot"],
             help="Bot types to include in simulation",
         )
@@ -121,6 +122,8 @@ Examples:
         bot_classes = {
             "RandomBot": RandomBot,
             "WildFirstBot": WildFirstBot,
+            "WildLastBot": WildLastBot,
+            "StrategicBot": StrategicBot,
         }
 
         bots = []
